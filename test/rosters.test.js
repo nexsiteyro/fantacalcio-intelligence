@@ -10,7 +10,7 @@ afterEach(() => {
   database = undefined;
 });
 
-async function seedSquad() {
+async function seedSquad({ volatilityScenario = false } = {}) {
   database = await openDatabase(':memory:');
   const squad = [
     { name: 'Portiere Uno', role: 'P', score: 5, slotType: 'starter' },
@@ -32,10 +32,17 @@ async function seedSquad() {
   const csvRows = [
     'season,full_name,role,club_name,fact_type,fact_value,observed_at,confidence,source_reference',
   ];
+  const scenarioRatings = volatilityScenario ? {
+    'Attaccante Uno': [8.8, 9.2, 8.8, 9.2],
+    'Attaccante Due': [8.9, 8.9, 8.9, 8.9],
+    'Attaccante Tre': [8.85, 8.85, 8.85, 8.85],
+    'Attaccante Riserva': [8.8, 8.8, 8.8, 8.8],
+  } : {};
   for (const player of squad) {
+    const ratings = scenarioRatings[player.name] ?? [player.score, player.score, player.score, player.score];
     for (let match = 1; match <= 4; match += 1) {
       const day = String(match).padStart(2, '0');
-      csvRows.push(`2026/27,${player.name},${player.role},Inter,fantasy_vote,${player.score},2026-10-${day},0.8,${player.name}:${match}`);
+      csvRows.push(`2026/27,${player.name},${player.role},Inter,fantasy_vote,${ratings[match - 1]},2026-10-${day},0.8,${player.name}:${match}`);
     }
     if (player.officialStarting !== undefined) {
       csvRows.push(`2026/27,${player.name},${player.role},Inter,official_starting,false,2026-10-05,0.9,official:${player.name}`);
@@ -74,6 +81,7 @@ describe('saved Classic rosters and lineup analysis', () => {
     const roster = saveRoster(database, input);
     const analysis = analyzeRoster(database, roster.id, { asOf: '2026-10-06T00:00:00.000Z' });
 
+    expect(roster.optimizationStrategy).toBe('expected_points');
     expect(roster.players.filter((player) => player.slotType === 'starter')).toHaveLength(11);
     expect(roster.players.filter((player) => player.slotType === 'bench').map((player) => player.benchOrder))
       .toEqual([1, 2, 3, 4]);
@@ -83,6 +91,49 @@ describe('saved Classic rosters and lineup analysis', () => {
     expect(new Set(analysis.optimalLineup.players.map((player) => player.playerId)).size).toBe(11);
     expect(analysis.optimalLineup.expectedPoints).toBeGreaterThan(0);
     expect(analysis.evidenceWarnings).toEqual([]);
+  });
+
+  it('persists and applies a risk-averse objective without changing expected-point mode', async () => {
+    const { input } = await seedSquad({ volatilityScenario: true });
+    const roster = saveRoster(database, input);
+    const expectedAnalysis = analyzeRoster(database, roster.id, { asOf: '2026-10-06T00:00:00.000Z' });
+    expect(expectedAnalysis.optimalLineup.players.map((player) => player.fullName)).toContain('Attaccante Uno');
+
+    const prudentRoster = saveRoster(database, { ...input, optimizationStrategy: 'risk_averse' }, roster.id);
+    const prudentAnalysis = analyzeRoster(database, prudentRoster.id, { asOf: '2026-10-06T00:00:00.000Z' });
+
+    expect(prudentRoster.optimizationStrategy).toBe('risk_averse');
+    expect(prudentAnalysis.optimalLineup.strategy).toBe('risk_averse');
+    expect(prudentAnalysis.optimalLineup.players.map((player) => player.fullName)).toContain('Attaccante Riserva');
+    expect(prudentAnalysis.optimalLineup.players.map((player) => player.fullName)).not.toContain('Attaccante Uno');
+    expect(prudentAnalysis.optimalLineup.riskPenalty).toBeGreaterThanOrEqual(0);
+    expect(prudentAnalysis.optimalLineup.riskAdjustedPoints).toBeCloseTo(
+      prudentAnalysis.optimalLineup.expectedPoints - prudentAnalysis.optimalLineup.riskPenalty,
+      2,
+    );
+    expect(prudentAnalysis.optimalLineup.caveat).toContain('deviazione standard storica');
+  });
+
+  it('requires measurable variance evidence in risk-averse mode', async () => {
+    const { input } = await seedSquad();
+    const roster = saveRoster(database, { ...input, optimizationStrategy: 'risk_averse' });
+    database.prepare(`
+      DELETE FROM player_facts
+      WHERE fact_type = 'fantasy_vote'
+        AND id NOT IN (
+          SELECT MIN(id) FROM player_facts WHERE fact_type = 'fantasy_vote' GROUP BY player_id
+        )
+    `).run();
+
+    const analysis = analyzeRoster(database, roster.id);
+
+    expect(analysis.optimalLineup).toMatchObject({
+      status: 'insufficient_data',
+      strategy: 'risk_averse',
+      formation: null,
+      players: [],
+    });
+    expect(analysis.optimalLineup.caveat).toContain('almeno due fantavoti');
   });
 
   it('uses the configured substitution rule and preserves bench order', async () => {

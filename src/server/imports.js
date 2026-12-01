@@ -63,21 +63,73 @@ export function importPlayerFactsCsv(database, csvText, { filename = 'import.csv
     throw error;
   }
 
+  try {
+    return persistRows(database, rows, { filename, now });
+  } catch (error) {
+    persistFailedBatch(database, filename, error, now(), rows.length);
+    throw error;
+  }
+}
+
+export function importProviderFacts(database, facts, {
+  providerId,
+  filename = 'feed-import.csv',
+  sourceReference,
+  recordSourceReference = sourceReference,
+  now = () => new Date(),
+} = {}) {
+  if (!Array.isArray(facts)) throw new TypeError('Il connettore deve restituire un array di record normalizzati.');
+  if (!Number.isSafeInteger(Number(providerId)) || Number(providerId) <= 0) {
+    throw new TypeError('Il connettore deve essere associato a un provider esistente.');
+  }
+  if (typeof sourceReference !== 'string' || sourceReference.trim() === '') {
+    throw new TypeError('Il controllo deve includere un riferimento di provenienza.');
+  }
+  if (typeof recordSourceReference !== 'string' || recordSourceReference.trim() === '') {
+    throw new TypeError('L’ingestione deve definire un riferimento stabile per i record.');
+  }
+  const provider = database.prepare('SELECT authorization_status FROM providers WHERE id = ?').get(Number(providerId));
+  if (!provider || provider.authorization_status !== 'authorized') {
+    throw new Error('L’ingestione automatica richiede un provider esplicitamente autorizzato.');
+  }
+  if (facts.length === 0) {
+    return { batchId: null, rowsSeen: 0, playersCreated: 0, factsCreated: 0, factsUpdated: 0 };
+  }
+
+  const parsedRows = [
+    [...REQUIRED_COLUMNS, ...OPTIONAL_COLUMNS],
+    ...facts.map((fact) => [
+      fact?.season,
+      fact?.fullName,
+      fact?.role,
+      fact?.clubName,
+      fact?.factType,
+      fact?.factValue,
+      fact?.observedAt,
+      fact?.confidence,
+      fact?.sourceReference ?? recordSourceReference,
+    ].map((value) => value === null || value === undefined ? '' : String(value))),
+  ];
+  const rows = validateRows(parsedRows);
+  return persistRows(database, rows, { filename, providerId: Number(providerId), now });
+}
+
+function persistRows(database, rows, { filename, providerId = null, now }) {
   const startedAt = now().toISOString();
-  const importRows = database.transaction(() => {
-    const providerId = ensureManualProvider(database, startedAt);
+  return database.transaction(() => {
+    const sourceProviderId = providerId ?? ensureManualProvider(database, startedAt);
     const batch = database.prepare(`
       INSERT INTO import_batches (filename, source_provider_id, started_at, rows_seen, status)
       VALUES (?, ?, ?, ?, 'running')
-    `).run(filename, providerId, startedAt, rows.length);
+    `).run(filename, sourceProviderId, startedAt, rows.length);
     const batchId = Number(batch.lastInsertRowid);
     const result = { batchId, rowsSeen: rows.length, playersCreated: 0, factsCreated: 0, factsUpdated: 0 };
 
     for (const item of rows) {
       const seasonId = ensureSeason(database, item.season, startedAt);
       const clubId = ensureClub(database, seasonId, item.clubName, startedAt);
-      const playerId = ensurePlayer(database, item, seasonId, clubId, providerId, startedAt, result);
-      upsertFact(database, item, playerId, providerId, startedAt, result);
+      const playerId = ensurePlayer(database, item, seasonId, clubId, sourceProviderId, startedAt, result);
+      upsertFact(database, item, playerId, sourceProviderId, startedAt, result);
     }
 
     database.prepare(`
@@ -86,14 +138,7 @@ export function importPlayerFactsCsv(database, csvText, { filename = 'import.csv
       WHERE id = ?
     `).run(now().toISOString(), result.playersCreated, result.factsCreated, result.factsUpdated, batchId);
     return result;
-  });
-
-  try {
-    return importRows();
-  } catch (error) {
-    persistFailedBatch(database, filename, error, now(), rows.length);
-    throw error;
-  }
+  })();
 }
 
 function validateRows(parsedRows) {

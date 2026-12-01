@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: fantacalcio-intelligence-api
+    runtime: docker
+    plan: starter
+    region: frankfurt
+    numInstances: 1
+    autoDeployTrigger: 'off'
+    healthCheckPath: /healthz
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    disk:
+      name: fantacalcio-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_PATH
+        value: /var/data/fantacalcio.sqlite
+      - key: FRONTEND_ORIGIN
+        value: https://nexsiteyro.github.io
+      - key: API_ACCESS_TOKEN
+        generateValue: true

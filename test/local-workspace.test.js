@@ -4,6 +4,7 @@ import {
   analyzeLocalRoster,
   compareLocalPlayers,
   createLocalWorkspace,
+  exportLocalCsv,
   importLocalCsv,
   runLocalBacktest,
   saveLocalRoster,
@@ -37,6 +38,23 @@ describe('manual browser workspace', () => {
     ].join('\n'), 'correzione.csv', new Date('2026-12-02T12:00:00Z'));
     expect(repeated.result).toMatchObject({ playersCreated: 0, factsCreated: 0, factsUpdated: 1 });
     expect(repeated.workspace.facts[0].factValue).toBe('7');
+  });
+
+  it('exports local facts in the existing backend CSV format for transfer', () => {
+    const { workspace } = importRows([
+      ['2026/27', 'Giocatore, Uno', 'A', 'Inter', 'fantasy_vote', '6.5', '2026-10-01', '0.8', 'manual:"1"'],
+    ]);
+    const csv = exportLocalCsv(workspace);
+    const restored = importLocalCsv(createLocalWorkspace(), csv, 'trasferimento.csv');
+
+    expect(csv).toContain('"Giocatore, Uno"');
+    expect(csv).toContain('"manual:""1"""');
+    expect(restored.result).toMatchObject({ rowsSeen: 1, playersCreated: 1, factsCreated: 1 });
+    expect(restored.workspace.facts[0]).toMatchObject({
+      factType: 'fantasy_vote',
+      factValue: '6.5',
+      sourceReference: 'manual:"1"',
+    });
   });
 
   it('keeps analyses temporal and compares only players with the same role', () => {
@@ -79,6 +97,21 @@ describe('manual browser workspace', () => {
     expect(analysis.currentLineup.completeEstimate).toBe(true);
     expect(analysis.optimalLineup.formation).toBe('3-4-3');
     expect(analysis.optimalLineup.status).toBe('estimated');
+    const prudent = saveLocalRoster(saved.workspace, {
+      seasonId,
+      teamName: 'La mia squadra',
+      formation: '3-4-3',
+      substitutionPolicy: 'same_role',
+      optimizationStrategy: 'risk_averse',
+      maxSubstitutions: 3,
+      players: workspace.players.map((player) => ({ playerId: player.id, slotType: 'starter' })),
+    }, saved.roster.id);
+    const prudentAnalysis = analyzeLocalRoster(prudent.workspace, prudent.roster.id);
+    expect(prudentAnalysis.optimalLineup).toMatchObject({
+      status: 'insufficient_data',
+      strategy: 'risk_averse',
+      formation: null,
+    });
     expect(() => saveLocalRoster(workspace, {
       seasonId,
       teamName: 'Modulo non valido',

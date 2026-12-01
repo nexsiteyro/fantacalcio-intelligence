@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import { resolve } from 'node:path';
 import { analyzePlayers, comparePlayers, PlayerAnalysisError } from './analysis.js';
@@ -7,7 +8,15 @@ import { csvTemplate, importPlayerFactsCsv } from './imports.js';
 import { analyzeRoster, getRoster, listRosters, RosterError, saveRoster } from './rosters.js';
 import { getSystemStatus } from './status.js';
 
-export function createApp({ database, scheduler, frontendOrigin = process.env.FRONTEND_ORIGIN }) {
+export function createApp({
+  database,
+  scheduler,
+  frontendOrigin = process.env.FRONTEND_ORIGIN,
+  apiAccessToken = process.env.API_ACCESS_TOKEN,
+}) {
+  if (process.env.NODE_ENV === 'production' && !apiAccessToken) {
+    throw new Error('API_ACCESS_TOKEN è obbligatorio in produzione.');
+  }
   const app = express();
   app.use((request, response, next) => {
     const origin = request.get('origin');
@@ -15,7 +24,7 @@ export function createApp({ database, scheduler, frontendOrigin = process.env.FR
       response.set('Access-Control-Allow-Origin', frontendOrigin);
       response.set('Vary', 'Origin');
       response.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
-      response.set('Access-Control-Allow-Headers', 'Content-Type');
+      response.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       if (request.method === 'OPTIONS') {
         response.sendStatus(204);
         return;
@@ -23,6 +32,17 @@ export function createApp({ database, scheduler, frontendOrigin = process.env.FR
     }
     next();
   });
+  if (apiAccessToken) {
+    app.use('/api', (request, response, next) => {
+      const authorization = request.get('authorization') ?? '';
+      const match = /^Bearer ([^\s]+)$/.exec(authorization);
+      if (!match || !safeTokenMatch(match[1], apiAccessToken)) {
+        response.status(401).json({ error: 'Token API mancante o non valido.' });
+        return;
+      }
+      next();
+    });
+  }
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/healthz', (_request, response) => {
@@ -197,4 +217,11 @@ export function createApp({ database, scheduler, frontendOrigin = process.env.FR
   });
 
   return app;
+}
+
+function safeTokenMatch(candidate, expected) {
+  const candidateBuffer = Buffer.from(candidate);
+  const expectedBuffer = Buffer.from(expected);
+  return candidateBuffer.length === expectedBuffer.length
+    && timingSafeEqual(candidateBuffer, expectedBuffer);
 }

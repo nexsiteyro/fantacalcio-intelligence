@@ -4,6 +4,7 @@ import {
   analyzeLocalRoster,
   compareLocalPlayers,
   createLocalWorkspace,
+  exportLocalCsv,
   getLocalRoster,
   getLocalSeasons,
   importLocalCsv,
@@ -16,6 +17,7 @@ import {
 
 const BacktestChart = lazy(() => import('./BacktestChart.jsx'));
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+const API_TOKEN_KEY = 'fantacalcio-intelligence.api-token';
 
 const TABS = [
   { id: 'overview', label: 'Panoramica' },
@@ -39,16 +41,47 @@ function localModeStatus(workspace) {
 }
 
 async function request(path, options) {
+  const token = readApiToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
       ...(options?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options?.headers,
     },
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error ?? `Richiesta non riuscita (${response.status}).`);
+  if (!response.ok) {
+    const error = new Error(result.error ?? `Richiesta non riuscita (${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
   return result;
+}
+
+function readApiToken() {
+  try {
+    return window.sessionStorage.getItem(API_TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeApiToken(token) {
+  try {
+    window.sessionStorage.setItem(API_TOKEN_KEY, token);
+  } catch {
+    throw new Error('Il browser non consente di conservare il token per questa sessione.');
+  }
+}
+
+function downloadTextFile(filename, contents, type) {
+  const url = URL.createObjectURL(new Blob([contents], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 function formatDate(value) {
@@ -112,6 +145,8 @@ export default function App() {
   const [localMode, setLocalMode] = useState(false);
   const [localData, setLocalData] = useState(createLocalWorkspace);
   const [localStorageError, setLocalStorageError] = useState('');
+  const [backendTokenRequired, setBackendTokenRequired] = useState(false);
+  const [apiTokenDraft, setApiTokenDraft] = useState('');
   const [seasons, setSeasons] = useState([]);
   const [seasonId, setSeasonId] = useSeasonId(seasons);
   const [players, setPlayers] = useState([]);
@@ -129,6 +164,7 @@ export default function App() {
     formation: '3-4-3',
     substitutionPolicy: 'same_role',
     maxSubstitutions: 3,
+    optimizationStrategy: 'expected_points',
     assignments: {},
   });
   const [csvText, setCsvText] = useState('');
@@ -158,7 +194,8 @@ export default function App() {
 
   useEffect(() => {
     loadOverview()
-      .catch(() => {
+      .catch((cause) => {
+        setBackendTokenRequired(cause.status === 401);
         let workspace = createLocalWorkspace();
         try {
           workspace = readLocalWorkspace();
@@ -174,6 +211,52 @@ export default function App() {
       })
       .finally(() => setLoading(false));
   }, []);
+
+  async function connectBackend(event) {
+    event.preventDefault();
+    if (!apiTokenDraft.trim()) {
+      setError('Inserisci il token API configurato sul backend.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      writeApiToken(apiTokenDraft.trim());
+      await loadOverview();
+      setLocalMode(false);
+      setBackendTokenRequired(false);
+      setNotice('Backend collegato per questa sessione.');
+    } catch (cause) {
+      setBackendTokenRequired(cause.status === 401);
+      setError(cause.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function exportBrowserData() {
+    try {
+      const date = new Date().toISOString().slice(0, 10);
+      downloadTextFile(`fantacalcio-dati-locali-${date}.csv`, exportLocalCsv(localData), 'text/csv;charset=utf-8');
+      setNotice('Esportazione CSV pronta: importala nel backend usando lo stesso formato supportato.');
+    } catch (cause) {
+      setError(cause.message);
+    }
+  }
+
+  function backupBrowserData() {
+    try {
+      const date = new Date().toISOString().slice(0, 10);
+      downloadTextFile(
+        `fantacalcio-backup-locale-${date}.json`,
+        JSON.stringify(localData, null, 2),
+        'application/json;charset=utf-8',
+      );
+      setNotice('Backup completo del workspace locale scaricato.');
+    } catch (cause) {
+      setError(cause.message);
+    }
+  }
 
   useEffect(() => {
     if (!seasonId) {
@@ -203,6 +286,7 @@ export default function App() {
       formation: '3-4-3',
       substitutionPolicy: 'same_role',
       maxSubstitutions: 3,
+      optimizationStrategy: 'expected_points',
       assignments: {},
     });
   }, [seasonId]);
@@ -299,6 +383,7 @@ export default function App() {
           formation: data.formation,
           substitutionPolicy: data.substitutionPolicy,
           maxSubstitutions: data.maxSubstitutions,
+          optimizationStrategy: data.optimizationStrategy ?? 'expected_points',
           assignments,
         });
         setRosterAnalysis(analyzeLocalRoster(localData, Number(id)));
@@ -314,6 +399,7 @@ export default function App() {
         formation: data.formation,
         substitutionPolicy: data.substitutionPolicy,
         maxSubstitutions: data.maxSubstitutions,
+        optimizationStrategy: data.optimizationStrategy ?? 'expected_points',
         assignments,
       });
       const analysis = await request(`/api/rosters/${id}/analysis`);
@@ -333,6 +419,7 @@ export default function App() {
       formation: '3-4-3',
       substitutionPolicy: 'same_role',
       maxSubstitutions: 3,
+      optimizationStrategy: 'expected_points',
       assignments: {},
     });
     setError('');
@@ -369,6 +456,7 @@ export default function App() {
         formation: rosterForm.formation,
         substitutionPolicy: rosterForm.substitutionPolicy,
         maxSubstitutions: Number(rosterForm.maxSubstitutions),
+        optimizationStrategy: rosterForm.optimizationStrategy,
         players: Object.entries(rosterForm.assignments).map(([id, assignment]) => ({
           playerId: Number(id),
           slotType: assignment.slotType,
@@ -535,7 +623,21 @@ export default function App() {
         <main className="main-content">
           {localMode && (
             <div className="alert alert-warning" role="status">
-              <strong>Modalità manuale su questo dispositivo.</strong> CSV, confronti, rose e backtest vengono salvati solo in questo browser. Non ci sono aggiornamenti automatici né sincronizzazione con altri dispositivi.
+              <div><strong>Modalità manuale su questo dispositivo.</strong> CSV, confronti, rose e backtest vengono salvati solo in questo browser. Non ci sono aggiornamenti automatici né sincronizzazione con altri dispositivi.</div>
+              {backendTokenRequired && (
+                <form className="backend-connect-form" onSubmit={connectBackend}>
+                  <label className="field">
+                    <span>Token di accesso backend</span>
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={apiTokenDraft}
+                      onChange={(event) => setApiTokenDraft(event.target.value)}
+                    />
+                  </label>
+                  <button className="button button-secondary" disabled={busy}>Collega backend</button>
+                </form>
+              )}
             </div>
           )}
           {error && <div className="alert alert-error" role="alert">{error}<button onClick={() => setError('')}>Chiudi</button></div>}
@@ -592,6 +694,10 @@ export default function App() {
               onFilename={setFilename}
               onFile={readCsvFile}
               onSubmit={importCsv}
+              onExportCsv={exportBrowserData}
+              onBackup={backupBrowserData}
+              localFactCount={localData.facts.length}
+              canExportLocalData={!localStorageError}
             />
           )}
           <footer className="content-footer">
@@ -807,6 +913,7 @@ function RosterPage({ players, rosters, rosterId, form, analysis, busy, onNew, o
           <label className="field"><span>Modulo</span><select value={form.formation} onChange={(event) => onForm((current) => ({ ...current, formation: event.target.value }))}>{FORMATIONS.map((formation) => <option key={formation}>{formation}</option>)}</select></label>
           <label className="field"><span>Regola sostituzioni</span><select value={form.substitutionPolicy} onChange={(event) => onForm((current) => ({ ...current, substitutionPolicy: event.target.value }))}><option value="same_role">Solo stesso ruolo</option><option value="any_role">Qualsiasi ruolo, se il modulo resta valido</option></select></label>
           <label className="field"><span>Massimo cambi</span><input type="number" min="0" max="11" value={form.maxSubstitutions} onChange={(event) => onForm((current) => ({ ...current, maxSubstitutions: event.target.value }))} /></label>
+          <label className="field"><span>Obiettivo formazione</span><select value={form.optimizationStrategy} onChange={(event) => onForm((current) => ({ ...current, optimizationStrategy: event.target.value }))}><option value="expected_points">Massimizza punti attesi</option><option value="risk_averse">Modalità prudente</option></select></label>
         </div>
         <div className="panel-heading roster-list-heading">
           <div><p className="eyebrow">GIOCATORI</p><h2>Assegna titolari e riserve</h2></div>
@@ -852,13 +959,22 @@ function RosterPage({ players, rosters, rosterId, form, analysis, busy, onNew, o
         <>
           <section className="metric-grid">
             <MetricCard label="XI attuale" value={analysis.currentLineup.completeEstimate ? displayNumber(analysis.currentLineup.expectedPoints) : 'Parziale'} detail={analysis.currentLineup.completeEstimate ? 'Somma delle stime storiche' : 'Mancano stime per uno o più titolari'} />
-            <MetricCard label="XI ottimale" value={analysis.optimalLineup.status === 'insufficient_data' ? 'Non calcolabile' : analysis.optimalLineup.formation} detail={analysis.optimalLineup.status === 'insufficient_data' ? analysis.optimalLineup.caveat : `${displayNumber(analysis.optimalLineup.expectedPoints)} fantapunti stimati`} tone={analysis.optimalLineup.status === 'partial_estimate' ? 'warning' : 'normal'} />
+            <MetricCard
+              label="XI ottimale"
+              value={analysis.optimalLineup.status === 'insufficient_data' ? 'Non calcolabile' : analysis.optimalLineup.formation}
+              detail={analysis.optimalLineup.status === 'insufficient_data'
+                ? analysis.optimalLineup.caveat
+                : analysis.optimalLineup.strategy === 'risk_averse'
+                  ? `Punteggio prudenziale ${displayNumber(analysis.optimalLineup.riskAdjustedPoints)}: ${displayNumber(analysis.optimalLineup.expectedPoints)} attesi meno ${displayNumber(analysis.optimalLineup.riskPenalty)} di rischio`
+                  : `${displayNumber(analysis.optimalLineup.expectedPoints)} fantapunti stimati`}
+              tone={analysis.optimalLineup.status === 'partial_estimate' ? 'warning' : 'normal'}
+            />
             <MetricCard label="Regola cambi" value={analysis.roster.substitutionPolicy === 'same_role' ? 'Stesso ruolo' : 'Qualsiasi ruolo'} detail={`${analysis.roster.maxSubstitutions} sostituzioni massimo`} />
             <MetricCard label="Riserve" value={analysis.bench.length} detail="Nell’ordine salvato" />
           </section>
           {analysis.optimalLineup.status !== 'insufficient_data' && (
             <section className="panel">
-              <div className="panel-heading"><div><p className="eyebrow">FORMAZIONE OTTIMALE</p><h2>Modulo {analysis.optimalLineup.formation}</h2></div><span className="pill pill-neutral">{analysis.optimalLineup.status === 'partial_estimate' ? 'Stima parziale' : 'Stima storica'}</span></div>
+              <div className="panel-heading"><div><p className="eyebrow">FORMAZIONE OTTIMALE</p><h2>Modulo {analysis.optimalLineup.formation}</h2></div><span className="pill pill-neutral">{analysis.optimalLineup.strategy === 'risk_averse' ? 'Modalità prudente' : analysis.optimalLineup.status === 'partial_estimate' ? 'Stima parziale' : 'Stima storica'}</span></div>
               <p className="method-note">{analysis.optimalLineup.caveat}</p>
               <div className="lineup-grid">{analysis.optimalLineup.players.map((player) => <div className="lineup-player" key={player.id}><span>{player.role}</span><strong>{player.fullName}</strong><small>IS {displayNumber(player.IS, 0)} · {displayNumber(player.expectedPoints.value)} pt</small></div>)}</div>
             </section>
@@ -928,7 +1044,21 @@ function BacktestPage({ window, result, busy, onWindow, onRun }) {
   );
 }
 
-function ImportsPage({ csvText, filename, lastImport, busy, localMode, onCsv, onFilename, onFile, onSubmit }) {
+function ImportsPage({
+  csvText,
+  filename,
+  lastImport,
+  busy,
+  localMode,
+  onCsv,
+  onFilename,
+  onFile,
+  onSubmit,
+  onExportCsv,
+  onBackup,
+  localFactCount,
+  canExportLocalData,
+}) {
   return (
     <>
       <PageHeading
@@ -950,6 +1080,17 @@ function ImportsPage({ csvText, filename, lastImport, busy, localMode, onCsv, on
             : 'L’import è atomico e idempotente. Correzioni e timestamp sono conservati nella cronologia.'}</p>
         </form>
         <div className="stacked-panels">
+          {localMode && (
+            <section className="panel">
+              <p className="eyebrow">TRASFERIMENTO E BACKUP</p>
+              <h2>Conserva i dati di questo browser</h2>
+              <p>Il CSV contiene tutti i fatti importati nel formato già accettato dal backend. Il backup JSON conserva anche rose e configurazioni locali.</p>
+              <div className="form-actions">
+                <button className="button button-secondary" type="button" onClick={onExportCsv} disabled={!canExportLocalData || !localFactCount}>Esporta {localFactCount} dati in CSV</button>
+                <button className="button button-quiet" type="button" onClick={onBackup} disabled={!canExportLocalData}>Scarica backup completo</button>
+              </div>
+            </section>
+          )}
           <section className="panel">
             <p className="eyebrow">FORMATO</p><h2>Campi obbligatori</h2>
             <div className="field-chips">{['season', 'full_name', 'role', 'club_name', 'fact_type', 'fact_value', 'observed_at'].map((field) => <code key={field}>{field}</code>)}</div>

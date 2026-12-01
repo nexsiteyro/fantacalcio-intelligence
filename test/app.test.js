@@ -68,7 +68,7 @@ describe('backend API', () => {
       headers: {
         Origin: 'https://nexsiteyro.github.io',
         'Access-Control-Request-Method': 'POST',
-        'Access-Control-Request-Headers': 'content-type',
+        'Access-Control-Request-Headers': 'content-type,authorization',
       },
     });
     const blockedPreflight = await fetch(`${baseUrl}/api/status`, {
@@ -82,6 +82,21 @@ describe('backend API', () => {
     expect(allowed.headers.get('access-control-allow-origin')).toBe('https://nexsiteyro.github.io');
     expect(allowedPreflight.status).toBe(204);
     expect(allowedPreflight.headers.get('access-control-allow-origin')).toBe('https://nexsiteyro.github.io');
+    expect(allowedPreflight.headers.get('access-control-allow-headers')).toContain('Authorization');
     expect(blockedPreflight.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('protects API routes with a bearer token while keeping health checks public', async () => {
+    const baseUrl = await startTestServer({ apiAccessToken: 'test-token-for-api-access-123456' });
+    const unauthenticated = await fetch(`${baseUrl}/api/status`);
+    const health = await fetch(`${baseUrl}/healthz`);
+    const authenticated = await fetch(`${baseUrl}/api/status`, {
+      headers: { Authorization: 'Bearer test-token-for-api-access-123456' },
+    });
+
+    expect(unauthenticated.status).toBe(401);
+    expect((await unauthenticated.json()).error).toContain('Token API');
+    expect(health.status).toBe(200);
+    expect(authenticated.status).toBe(200);
   });
 });

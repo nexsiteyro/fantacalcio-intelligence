@@ -1,3 +1,5 @@
+import { importProviderFacts } from './imports.js';
+
 const RETRY_BASE_MS = 60_000;
 const RETRY_CAP_MS = 6 * 60 * 60 * 1_000;
 
@@ -103,6 +105,15 @@ export class BackgroundScheduler {
         lastSuccessAt: feed.last_success_at,
       });
       validateAdapterResult(result, this.now());
+      const imported = importProviderFacts(this.database, result.records, {
+        providerId: feed.provider_id,
+        filename: `feed-${String(feed.feed_key).slice(0, 245)}.csv`,
+        sourceReference: result.sourceReference.trim(),
+        recordSourceReference: `feed:${feed.provider_key}:${feed.feed_key}`,
+        now: this.now,
+      });
+      const recordsSeen = imported.rowsSeen;
+      const recordsChanged = imported.factsCreated + imported.factsUpdated;
       const finishedAt = this.now().toISOString();
       const sourceCheckedAt = new Date(result.checkedAt).toISOString();
       const nextCheckAt = new Date(Date.parse(finishedAt) + feed.cadence_minutes * 60_000).toISOString();
@@ -113,7 +124,7 @@ export class BackgroundScheduler {
           SET finished_at = ?, checked_at = ?, source_reference = ?, status = 'succeeded',
               records_seen = ?, records_changed = ?
           WHERE id = ?
-        `).run(finishedAt, sourceCheckedAt, result.sourceReference.trim(), result.recordsSeen, result.recordsChanged, runId);
+        `).run(finishedAt, sourceCheckedAt, result.sourceReference.trim(), recordsSeen, recordsChanged, runId);
         this.database.prepare(`
           UPDATE feeds
           SET last_checked_at = ?, last_success_at = ?, next_check_at = ?, health_status = 'healthy',
@@ -121,7 +132,7 @@ export class BackgroundScheduler {
           WHERE id = ?
         `).run(sourceCheckedAt, sourceCheckedAt, nextCheckAt, feed.id);
       })();
-      return { feedId: feed.id, status: 'succeeded', recordsSeen: result.recordsSeen, recordsChanged: result.recordsChanged };
+      return { feedId: feed.id, status: 'succeeded', recordsSeen, recordsChanged };
     } catch (error) {
       const finishedAt = this.now().toISOString();
       const failures = feed.consecutive_failures + 1;
@@ -156,9 +167,7 @@ function validateAdapterResult(result, currentTime) {
   if (!result || result.sourceChecked !== true
     || typeof result.sourceReference !== 'string' || result.sourceReference.trim() === ''
     || !Number.isFinite(checkedAt) || checkedAt > currentTime.getTime()
-    || !Number.isSafeInteger(result.recordsSeen) || result.recordsSeen < 0
-    || !Number.isSafeInteger(result.recordsChanged) || result.recordsChanged < 0
-    || result.recordsChanged > result.recordsSeen) {
-    throw new TypeError('Il connettore deve restituire conteggi interi validi per recordsSeen e recordsChanged.');
+    || !Array.isArray(result.records)) {
+    throw new TypeError('Il connettore deve attestare il controllo e restituire record normalizzati, anche se vuoti.');
   }
 }

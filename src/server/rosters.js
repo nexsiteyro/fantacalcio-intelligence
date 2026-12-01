@@ -18,14 +18,17 @@ export function saveRoster(database, input, rosterId = null, now = new Date()) {
     let id = rosterId;
     if (id === null) {
       const inserted = database.prepare(`
-        INSERT INTO rosters (season_id, team_name, formation, substitution_policy, max_substitutions, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO rosters (
+          season_id, team_name, formation, substitution_policy, max_substitutions,
+          optimization_strategy, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         roster.seasonId,
         roster.teamName,
         roster.formation,
         roster.substitutionPolicy,
         roster.maxSubstitutions,
+        roster.optimizationStrategy,
         timestamp,
         timestamp,
       );
@@ -35,8 +38,16 @@ export function saveRoster(database, input, rosterId = null, now = new Date()) {
       if (!existing) throw new RosterError(`Rosa ${id} non trovata.`, 404);
       database.prepare(`
         UPDATE rosters SET team_name = ?, formation = ?, substitution_policy = ?,
-          max_substitutions = ?, updated_at = ? WHERE id = ?
-      `).run(roster.teamName, roster.formation, roster.substitutionPolicy, roster.maxSubstitutions, timestamp, id);
+          max_substitutions = ?, optimization_strategy = ?, updated_at = ? WHERE id = ?
+      `).run(
+        roster.teamName,
+        roster.formation,
+        roster.substitutionPolicy,
+        roster.maxSubstitutions,
+        roster.optimizationStrategy,
+        timestamp,
+        id,
+      );
       database.prepare('DELETE FROM roster_players WHERE roster_id = ?').run(id);
     }
 
@@ -60,6 +71,7 @@ export function getRoster(database, rosterId) {
   const roster = database.prepare(`
     SELECT id, season_id AS seasonId, team_name AS teamName, formation,
       substitution_policy AS substitutionPolicy, max_substitutions AS maxSubstitutions,
+      optimization_strategy AS optimizationStrategy,
       created_at AS createdAt, updated_at AS updatedAt
     FROM rosters WHERE id = ?
   `).get(rosterId);
@@ -82,6 +94,7 @@ export function listRosters(database) {
     SELECT rosters.id, seasons.name AS season, rosters.team_name AS teamName,
       rosters.formation, rosters.substitution_policy AS substitutionPolicy,
       rosters.max_substitutions AS maxSubstitutions,
+      rosters.optimization_strategy AS optimizationStrategy,
       (SELECT COUNT(*) FROM roster_players WHERE roster_id = rosters.id AND slot_type = 'starter') AS starterCount,
       (SELECT COUNT(*) FROM roster_players WHERE roster_id = rosters.id AND slot_type = 'bench') AS benchCount
     FROM rosters
@@ -109,6 +122,7 @@ export function analyzeRoster(database, rosterId, { asOf = new Date() } = {}) {
       formation: roster.formation,
       substitutionPolicy: roster.substitutionPolicy,
       maxSubstitutions: roster.maxSubstitutions,
+      optimizationStrategy: roster.optimizationStrategy,
     },
     starters,
     bench,
@@ -116,7 +130,7 @@ export function analyzeRoster(database, rosterId, { asOf = new Date() } = {}) {
       expectedPoints: sumKnownExpectedPoints(starters),
       completeEstimate: starters.every((player) => player.expectedPoints.value !== null),
     },
-    optimalLineup: findOptimalLineup(players),
+    optimalLineup: findOptimalLineup(players, roster.optimizationStrategy),
     substitutionPlan: planSubstitutions(starters, bench, roster),
     evidenceWarnings: players
       .filter((player) => player.expectedPoints.value === null)
@@ -131,11 +145,15 @@ function validateRosterInput(input, database) {
   const formation = input.formation;
   const substitutionPolicy = input.substitutionPolicy ?? 'same_role';
   const maxSubstitutions = Number(input.maxSubstitutions ?? 3);
+  const optimizationStrategy = input.optimizationStrategy ?? 'expected_points';
   if (!Number.isSafeInteger(seasonId) || seasonId <= 0) throw new RosterError('seasonId deve essere un intero positivo.');
   if (!teamName || teamName.length > 100) throw new RosterError('Il nome della squadra è obbligatorio (massimo 100 caratteri).');
   if (!FORMATIONS.has(formation)) throw new RosterError('Modulo Classic non supportato.');
   if (!['same_role', 'any_role'].includes(substitutionPolicy)) {
     throw new RosterError('substitutionPolicy deve essere same_role oppure any_role.');
+  }
+  if (!['expected_points', 'risk_averse'].includes(optimizationStrategy)) {
+    throw new RosterError('optimizationStrategy deve essere expected_points oppure risk_averse.');
   }
   if (!Number.isSafeInteger(maxSubstitutions) || maxSubstitutions < 0 || maxSubstitutions > 11) {
     throw new RosterError('maxSubstitutions deve essere compreso tra 0 e 11.');
@@ -185,12 +203,18 @@ function validateRosterInput(input, database) {
     formation,
     substitutionPolicy,
     maxSubstitutions,
+    optimizationStrategy,
     players,
   };
 }
 
-function findOptimalLineup(players) {
-  const scoredPlayers = players.filter((player) => player.expectedPoints.value !== null);
+function findOptimalLineup(players, strategy) {
+  const scoredPlayers = players.filter((player) =>
+    player.expectedPoints.value !== null
+    && (strategy !== 'risk_averse' || player.risk.standardDeviation !== null));
+  const playerScore = (player) => strategy === 'risk_averse'
+    ? player.expectedPoints.value - player.risk.standardDeviation
+    : player.expectedPoints.value;
   const formations = [...FORMATIONS];
   let best = null;
   for (const formation of formations) {
@@ -200,7 +224,8 @@ function findOptimalLineup(players) {
       const ranked = scoredPlayers
         .filter((player) => player.role === role)
         .sort((left, right) =>
-          (right.expectedPoints.value - left.expectedPoints.value)
+          (playerScore(right) - playerScore(left))
+          || (right.expectedPoints.value - left.expectedPoints.value)
           || ((right.IS ?? -1) - (left.IS ?? -1))
           || left.fullName.localeCompare(right.fullName));
       if (ranked.length < roles[role]) {
@@ -212,30 +237,48 @@ function findOptimalLineup(players) {
     if (selected.length !== 11) continue;
     const expectedPoints = sumKnownExpectedPoints(selected);
     const totalIS = selected.reduce((total, player) => total + (player.IS ?? 0), 0);
-    if (!best || expectedPoints > best.expectedPoints
-      || (expectedPoints === best.expectedPoints && totalIS > best.totalIS)) {
-      best = { formation, players: selected, expectedPoints, totalIS };
+    const riskPenalty = strategy === 'risk_averse'
+      ? selected.reduce((total, player) => total + player.risk.standardDeviation, 0)
+      : null;
+    const objectiveScore = strategy === 'risk_averse' ? expectedPoints - riskPenalty : expectedPoints;
+    if (!best || objectiveScore > best.objectiveScore
+      || (objectiveScore === best.objectiveScore && expectedPoints > best.expectedPoints)
+      || (objectiveScore === best.objectiveScore && expectedPoints === best.expectedPoints && totalIS > best.totalIS)) {
+      best = { formation, players: selected, expectedPoints, riskPenalty, objectiveScore, totalIS };
     }
   }
 
   if (!best) {
     return {
       status: 'insufficient_data',
+      strategy,
       formation: null,
       players: [],
       expectedPoints: null,
-      caveat: 'Servono stime importate sufficienti per coprire un modulo Classic completo.',
+      riskAdjustedPoints: null,
+      caveat: strategy === 'risk_averse'
+        ? 'La modalità prudente richiede almeno due fantavoti per ciascun giocatore e dati sufficienti a coprire un modulo Classic.'
+        : 'Servono stime importate sufficienti per coprire un modulo Classic completo.',
     };
   }
   const unestimated = players.filter((player) => player.expectedPoints.value === null);
+  const unmeasuredRisk = strategy === 'risk_averse'
+    ? players.filter((player) => player.expectedPoints.value !== null && player.risk.standardDeviation === null)
+    : [];
+  const excludedCount = unestimated.length + unmeasuredRisk.length;
   return {
-    status: unestimated.length ? 'partial_estimate' : 'estimated',
+    status: excludedCount ? 'partial_estimate' : 'estimated',
+    strategy,
     formation: best.formation,
     players: best.players,
     expectedPoints: round(best.expectedPoints, 2),
-    caveat: unestimated.length
-      ? `${unestimated.length} giocatori senza stima sono esclusi dall’ottimizzazione; il risultato può cambiare con dati aggiuntivi.`
-      : 'Selezione basata sulle stime storiche importate; non è una previsione validata.',
+    riskAdjustedPoints: strategy === 'risk_averse' ? round(best.objectiveScore, 2) : null,
+    riskPenalty: strategy === 'risk_averse' ? round(best.riskPenalty, 2) : null,
+    caveat: strategy === 'risk_averse'
+      ? `Modalità prudente: punti attesi meno deviazione standard storica (peso 1). ${unmeasuredRisk.length} giocatori senza almeno due fantavoti e ${unestimated.length} senza stima sono esclusi. Non è una misura probabilistica né una previsione validata.`
+      : unestimated.length
+        ? `${unestimated.length} giocatori senza stima sono esclusi dall’ottimizzazione; il risultato può cambiare con dati aggiuntivi.`
+        : 'Selezione basata sulle stime storiche importate; non è una previsione validata.',
   };
 }
 

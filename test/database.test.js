@@ -22,7 +22,7 @@ describe('database foundation', () => {
 
     const reopened = await openDatabase(databasePath);
     expect(reopened.prepare('SELECT name FROM seasons').get().name).toBe('2026/27');
-    expect(reopened.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version).toBe(4);
+    expect(reopened.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version).toBe(5);
     expect(() => reopened.prepare('INSERT INTO players (season_id, full_name, role, created_at, updated_at) VALUES (1, ?, ?, ?, ?)').run(
       'Ruolo non valido',
       'X',

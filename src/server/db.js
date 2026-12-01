@@ -10,6 +10,7 @@ const migrations = [
   { version: 2, path: resolve(moduleDirectory, 'migrations/002_imports_and_scheduler.sql') },
   { version: 3, path: resolve(moduleDirectory, 'migrations/003_rosters.sql') },
   { version: 4, path: resolve(moduleDirectory, 'migrations/004_feed_evidence.sql') },
+  { version: 5, path: resolve(moduleDirectory, 'migrations/005_roster_strategy.sql') },
 ];
 
 export async function openDatabase(databasePath = process.env.DATABASE_PATH ?? '.data/fantacalcio.sqlite') {

@@ -4,7 +4,10 @@ import { openDatabase } from './db.js';
 import { createApp } from './app.js';
 import { BackgroundScheduler } from './scheduler.js';
 
-export async function startServer({ port = Number(process.env.PORT ?? 3000), host = process.env.HOST ?? '127.0.0.1' } = {}) {
+export async function startServer({
+  port = Number(process.env.PORT ?? 3000),
+  host = process.env.HOST ?? (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
+} = {}) {
   const database = await openDatabase();
   const scheduler = new BackgroundScheduler({ database });
   const server = createServer(createApp({ database, scheduler }));
