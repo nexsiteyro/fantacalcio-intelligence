@@ -28,6 +28,8 @@ npm run dev
 
 Per la produzione, compilare la UI con `npm run build` e avviare `npm start`. Il percorso del database è configurabile tramite `DATABASE_PATH`; in sua assenza viene usato `.data/fantacalcio.sqlite`. Il backend si associa a `127.0.0.1`; per un deployment remoto impostare `HOST` consapevolmente e aggiungere un livello di autenticazione/proxy prima di esporre le API. Montare un volume persistente e mantenere una sola istanza scheduler attiva, oppure usare un lock condiviso quando si distribuiscono più istanze.
 
+Il workflow `.github/workflows/deploy-pages.yml` compila e pubblica il solo frontend statico su GitHub Pages. La UI usa il prefisso corretto `/fantacalcio-intelligence/`; senza backend raggiungibile mostra uno stato esplicito, non dati simulati. Per collegare un backend esterno, impostare la variabile Actions `VITE_API_BASE_URL` con il suo URL e `FRONTEND_ORIGIN=https://nexsiteyro.github.io` nell'ambiente del backend. CORS consente solo l'origine configurata. GitHub Pages non esegue Node/Express, SQLite o lo scheduler.
+
 Il backend avvia lo scheduler insieme al server, esegue un controllo iniziale e poi controlla i feed ogni 30 secondi. Solo feed abilitati collegati a provider esplicitamente autorizzati possono essere interrogati; in questo repository non è configurato alcun feed o connettore remoto. Un feed senza connettore non viene presentato come controllato. Gli errori sono registrati, l'ultimo dato valido resta invariato e i tentativi falliti usano backoff. La pianificazione in-process richiede che `npm start` rimanga attivo sotto un process manager; non dipende dal browser.
 
 ## Importazione manuale

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 
 const BacktestChart = lazy(() => import('./BacktestChart.jsx'));
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
 
 const TABS = [
   { id: 'overview', label: 'Panoramica' },
@@ -13,7 +14,7 @@ const ROLE_NAMES = { P: 'Portiere', D: 'Difensore', C: 'Centrocampista', A: 'Att
 const FORMATIONS = ['3-4-3', '3-5-2', '4-3-3', '4-4-2', '4-5-1', '5-3-2', '5-4-1'];
 
 async function request(path, options) {
-  const response = await fetch(path, {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
       ...(options?.body ? { 'Content-Type': 'application/json' } : {}),
@@ -408,8 +409,8 @@ export default function App() {
           <div className="sidebar-note">
             <span className="status-dot" />
             <div>
-              <strong>{status?.scheduler.running ? 'Scheduler attivo' : 'Scheduler non attivo'}</strong>
-              <small>Processo backend indipendente dal browser</small>
+              <strong>{status ? (status.scheduler.running ? 'Scheduler attivo' : 'Scheduler non attivo') : 'Backend non collegato'}</strong>
+              <small>{status ? 'Processo backend indipendente dal browser' : 'Imposta VITE_API_BASE_URL per collegare il servizio'}</small>
             </div>
           </div>
           <div className="sidebar-footer">FANTACALCIO INTELLIGENCE · {season?.name ?? 'DATI MANUALI'}</div>
@@ -419,7 +420,12 @@ export default function App() {
           {error && <div className="alert alert-error" role="alert">{error}<button onClick={() => setError('')}>Chiudi</button></div>}
           {notice && <div className="alert alert-success" role="status">{notice}<button onClick={() => setNotice('')}>Chiudi</button></div>}
           {loading && <div className="loading-panel">Connessione al backend in corso…</div>}
-          {!loading && !status && <div className="empty-panel">Il backend non risponde. Avvia il servizio Node.js e aggiorna la pagina.</div>}
+          {!loading && !status && (
+            <div className="empty-panel">
+              <strong>Interfaccia caricata; servizio dati non collegato.</strong>
+              <p>GitHub Pages pubblica solo questa interfaccia statica. Importazioni, analisi e scheduler richiedono il backend Express con SQLite: avvialo oppure configura VITE_API_BASE_URL verso un backend raggiungibile e autorizza l’origine web.</p>
+            </div>
+          )}
           {!loading && status && tab === 'overview' && (
             <Overview status={status} seasons={seasons} onImport={() => setTab('imports')} />
           )}

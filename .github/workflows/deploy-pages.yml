@@ -1,0 +1,48 @@
+name: Pubblica app web
+
+on:
+  push:
+    branches:
+      - main
+      - nexsiteyro-fantacalcio-intelligence-platform
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scarica il repository
+        uses: actions/checkout@v4
+      - name: Configura GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Configura Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Installa dipendenze
+        run: npm ci
+      - name: Compila l’interfaccia per GitHub Pages
+        run: npm run build
+        env:
+          GITHUB_PAGES: 'true'
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+      - name: Carica l’artefatto Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+      - name: Pubblica su GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

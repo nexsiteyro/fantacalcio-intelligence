@@ -14,10 +14,10 @@ afterEach(async () => {
   database = undefined;
 });
 
-async function startTestServer() {
+async function startTestServer(options = {}) {
   database = await openDatabase(':memory:');
   const scheduler = new BackgroundScheduler({ database });
-  server = createServer(createApp({ database, scheduler }));
+  server = createServer(createApp({ database, scheduler, ...options }));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return `http://127.0.0.1:${server.address().port}`;
 }
@@ -56,5 +56,32 @@ describe('backend API', () => {
     });
     expect(invalid.status).toBe(400);
     expect((await invalid.json()).error).toContain('Riga 2');
+  });
+
+  it('allows only the configured frontend origin for API requests', async () => {
+    const baseUrl = await startTestServer({ frontendOrigin: 'https://nexsiteyro.github.io' });
+    const allowed = await fetch(`${baseUrl}/api/status`, {
+      headers: { Origin: 'https://nexsiteyro.github.io' },
+    });
+    const allowedPreflight = await fetch(`${baseUrl}/api/status`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://nexsiteyro.github.io',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type',
+      },
+    });
+    const blockedPreflight = await fetch(`${baseUrl}/api/status`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://example.com',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://nexsiteyro.github.io');
+    expect(allowedPreflight.status).toBe(204);
+    expect(allowedPreflight.headers.get('access-control-allow-origin')).toBe('https://nexsiteyro.github.io');
+    expect(blockedPreflight.headers.get('access-control-allow-origin')).toBeNull();
   });
 });

@@ -7,8 +7,22 @@ import { csvTemplate, importPlayerFactsCsv } from './imports.js';
 import { analyzeRoster, getRoster, listRosters, RosterError, saveRoster } from './rosters.js';
 import { getSystemStatus } from './status.js';
 
-export function createApp({ database, scheduler }) {
+export function createApp({ database, scheduler, frontendOrigin = process.env.FRONTEND_ORIGIN }) {
   const app = express();
+  app.use((request, response, next) => {
+    const origin = request.get('origin');
+    if (frontendOrigin && origin === frontendOrigin) {
+      response.set('Access-Control-Allow-Origin', frontendOrigin);
+      response.set('Vary', 'Origin');
+      response.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+      response.set('Access-Control-Allow-Headers', 'Content-Type');
+      if (request.method === 'OPTIONS') {
+        response.sendStatus(204);
+        return;
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/healthz', (_request, response) => {
