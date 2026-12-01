@@ -1,4 +1,18 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import {
+  analyzeLocalPlayers,
+  analyzeLocalRoster,
+  compareLocalPlayers,
+  createLocalWorkspace,
+  getLocalRoster,
+  getLocalSeasons,
+  importLocalCsv,
+  listLocalRosters,
+  readLocalWorkspace,
+  runLocalBacktest,
+  saveLocalRoster,
+  writeLocalWorkspace,
+} from './local-workspace.js';
 
 const BacktestChart = lazy(() => import('./BacktestChart.jsx'));
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
@@ -12,6 +26,17 @@ const TABS = [
 ];
 const ROLE_NAMES = { P: 'Portiere', D: 'Difensore', C: 'Centrocampista', A: 'Attaccante' };
 const FORMATIONS = ['3-4-3', '3-5-2', '4-3-3', '4-4-2', '4-5-1', '5-3-2', '5-4-1'];
+const CSV_TEMPLATE = 'season,full_name,role,club_name,fact_type,fact_value,observed_at,confidence,source_reference\n';
+
+function localModeStatus(workspace) {
+  return {
+    generatedAt: new Date().toISOString(),
+    feedSummary: { authorized: 0, total: 0, stale: 0, enabled: 0 },
+    feeds: [],
+    scheduler: { running: false, lastTickAt: null, lastError: null },
+    latestImport: workspace.latestImport,
+  };
+}
 
 async function request(path, options) {
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -84,6 +109,9 @@ function useSeasonId(seasons) {
 export default function App() {
   const [tab, setTab] = useState('overview');
   const [status, setStatus] = useState(null);
+  const [localMode, setLocalMode] = useState(false);
+  const [localData, setLocalData] = useState(createLocalWorkspace);
+  const [localStorageError, setLocalStorageError] = useState('');
   const [seasons, setSeasons] = useState([]);
   const [seasonId, setSeasonId] = useSeasonId(seasons);
   const [players, setPlayers] = useState([]);
@@ -119,9 +147,31 @@ export default function App() {
     setRosters(rosterData.rosters);
   }
 
+  function commitLocalData(workspace) {
+    if (localStorageError) throw new Error(`Salvataggio locale bloccato: ${localStorageError}`);
+    writeLocalWorkspace(workspace);
+    setLocalData(workspace);
+    setStatus(localModeStatus(workspace));
+    setSeasons(getLocalSeasons(workspace));
+    setRosters(listLocalRosters(workspace));
+  }
+
   useEffect(() => {
     loadOverview()
-      .catch((cause) => setError(`Backend non raggiungibile: ${cause.message}`))
+      .catch(() => {
+        let workspace = createLocalWorkspace();
+        try {
+          workspace = readLocalWorkspace();
+        } catch (cause) {
+          setLocalStorageError(cause.message);
+          setError(cause.message);
+        }
+        setLocalMode(true);
+        setLocalData(workspace);
+        setStatus(localModeStatus(workspace));
+        setSeasons(getLocalSeasons(workspace));
+        setRosters(listLocalRosters(workspace));
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -130,10 +180,18 @@ export default function App() {
       setPlayers([]);
       return;
     }
+    if (localMode) {
+      try {
+        setPlayers(analyzeLocalPlayers(localData, Number(seasonId)));
+      } catch (cause) {
+        setError(cause.message);
+      }
+      return;
+    }
     request(`/api/players?seasonId=${encodeURIComponent(seasonId)}`)
       .then((data) => setPlayers(data.players))
       .catch((cause) => setError(cause.message));
-  }, [seasonId]);
+  }, [seasonId, localMode, localData]);
 
   useEffect(() => {
     setSelectedPlayerIds([]);
@@ -158,6 +216,15 @@ export default function App() {
     setError('');
     setBusy(true);
     try {
+      if (localMode) {
+        const workspace = readLocalWorkspace();
+        setLocalData(workspace);
+        setStatus(localModeStatus(workspace));
+        setSeasons(getLocalSeasons(workspace));
+        setRosters(listLocalRosters(workspace));
+        setNotice('Dati locali aggiornati. Non sono stati verificati feed remoti.');
+        return;
+      }
       await loadOverview();
       if (seasonId) {
         const data = await request(`/api/players?seasonId=${encodeURIComponent(seasonId)}`);
@@ -195,6 +262,10 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
+      if (localMode) {
+        setComparison(compareLocalPlayers(players, selectedPlayerIds));
+        return;
+      }
       const data = await request('/api/players/compare', {
         method: 'POST',
         body: JSON.stringify({ seasonId: Number(seasonId), playerIds: selectedPlayerIds }),
@@ -217,6 +288,22 @@ export default function App() {
     setBusy(true);
     setError('');
     try {
+      if (localMode) {
+        const data = getLocalRoster(localData, Number(id));
+        const assignments = Object.fromEntries(data.players.map((player) => [
+          player.playerId,
+          { slotType: player.slotType, benchOrder: player.benchOrder ?? '' },
+        ]));
+        setRosterForm({
+          teamName: data.teamName,
+          formation: data.formation,
+          substitutionPolicy: data.substitutionPolicy,
+          maxSubstitutions: data.maxSubstitutions,
+          assignments,
+        });
+        setRosterAnalysis(analyzeLocalRoster(localData, Number(id)));
+        return;
+      }
       const data = await request(`/api/rosters/${id}`);
       const assignments = Object.fromEntries(data.players.map((player) => [
         player.playerId,
@@ -288,6 +375,21 @@ export default function App() {
           ...(assignment.slotType === 'bench' ? { benchOrder: Number(assignment.benchOrder) } : {}),
         })),
       };
+      if (localMode) {
+        const saved = saveLocalRoster(localData, body, rosterId ? Number(rosterId) : null);
+        commitLocalData(saved.workspace);
+        setRosterId(String(saved.roster.id));
+        setRosterForm((current) => ({
+          ...current,
+          assignments: Object.fromEntries(saved.roster.players.map((player) => [
+            player.playerId,
+            { slotType: player.slotType, benchOrder: player.benchOrder ?? '' },
+          ])),
+        }));
+        setRosterAnalysis(analyzeLocalRoster(saved.workspace, saved.roster.id));
+        setNotice('Rosa salvata in questo browser e analizzata sui dati importati.');
+        return;
+      }
       const saved = await request(rosterId ? `/api/rosters/${rosterId}` : '/api/rosters', {
         method: rosterId ? 'PUT' : 'POST',
         body: JSON.stringify(body),
@@ -325,6 +427,10 @@ export default function App() {
         ...(backtestWindow.from ? { from: new Date(`${backtestWindow.from}T00:00:00Z`).toISOString() } : {}),
         ...(backtestWindow.through ? { through: new Date(`${backtestWindow.through}T23:59:59Z`).toISOString() } : {}),
       };
+      if (localMode) {
+        setBacktest(runLocalBacktest(localData, Number(seasonId), body));
+        return;
+      }
       setBacktest(await request('/api/backtest', { method: 'POST', body: JSON.stringify(body) }));
     } catch (cause) {
       setError(cause.message);
@@ -339,6 +445,14 @@ export default function App() {
     setError('');
     setNotice('');
     try {
+      if (localMode) {
+        if (localStorageError) throw new Error(`Salvataggio locale bloccato: ${localStorageError}`);
+        const imported = importLocalCsv(localData, csvText, filename);
+        commitLocalData(imported.workspace);
+        setNotice(`Import locale completato: ${imported.result.playersCreated} nuovi giocatori, ${imported.result.factsCreated} nuovi dati, ${imported.result.factsUpdated} aggiornati. Dati salvati in questo browser.`);
+        setCsvText('');
+        return;
+      }
       const result = await request('/api/imports/csv', {
         method: 'POST',
         body: JSON.stringify({ csv: csvText, filename }),
@@ -387,7 +501,9 @@ export default function App() {
                 : <option value="">Nessuna stagione</option>}
             </select>
           </label>
-          <button className="button button-quiet" onClick={refresh} disabled={busy}>Aggiorna stato</button>
+          <button className="button button-quiet" onClick={refresh} disabled={busy}>
+            {localMode ? 'Ricarica dati locali' : 'Aggiorna stato'}
+          </button>
         </div>
       </header>
 
@@ -409,23 +525,23 @@ export default function App() {
           <div className="sidebar-note">
             <span className="status-dot" />
             <div>
-              <strong>{status ? (status.scheduler.running ? 'Scheduler attivo' : 'Scheduler non attivo') : 'Backend non collegato'}</strong>
-              <small>{status ? 'Processo backend indipendente dal browser' : 'Imposta VITE_API_BASE_URL per collegare il servizio'}</small>
+              <strong>{localMode ? 'Modalità locale' : status?.scheduler.running ? 'Scheduler attivo' : 'Scheduler non attivo'}</strong>
+              <small>{localMode ? 'Dati solo su questo browser' : 'Processo backend indipendente dal browser'}</small>
             </div>
           </div>
           <div className="sidebar-footer">FANTACALCIO INTELLIGENCE · {season?.name ?? 'DATI MANUALI'}</div>
         </aside>
 
         <main className="main-content">
+          {localMode && (
+            <div className="alert alert-warning" role="status">
+              <strong>Modalità manuale su questo dispositivo.</strong> CSV, confronti, rose e backtest vengono salvati solo in questo browser. Non ci sono aggiornamenti automatici né sincronizzazione con altri dispositivi.
+            </div>
+          )}
           {error && <div className="alert alert-error" role="alert">{error}<button onClick={() => setError('')}>Chiudi</button></div>}
           {notice && <div className="alert alert-success" role="status">{notice}<button onClick={() => setNotice('')}>Chiudi</button></div>}
           {loading && <div className="loading-panel">Connessione al backend in corso…</div>}
-          {!loading && !status && (
-            <div className="empty-panel">
-              <strong>Interfaccia caricata; servizio dati non collegato.</strong>
-              <p>GitHub Pages pubblica solo questa interfaccia statica. Importazioni, analisi e scheduler richiedono il backend Express con SQLite: avvialo oppure configura VITE_API_BASE_URL verso un backend raggiungibile e autorizza l’origine web.</p>
-            </div>
-          )}
+          {!loading && !status && <div className="empty-panel">Servizio dati non disponibile. Ricarica la pagina o configura il backend.</div>}
           {!loading && status && tab === 'overview' && (
             <Overview status={status} seasons={seasons} onImport={() => setTab('imports')} />
           )}
@@ -471,6 +587,7 @@ export default function App() {
               filename={filename}
               lastImport={status.latestImport}
               busy={busy}
+              localMode={localMode}
               onCsv={setCsvText}
               onFilename={setFilename}
               onFile={readCsvFile}
@@ -811,22 +928,26 @@ function BacktestPage({ window, result, busy, onWindow, onRun }) {
   );
 }
 
-function ImportsPage({ csvText, filename, lastImport, busy, onCsv, onFilename, onFile, onSubmit }) {
+function ImportsPage({ csvText, filename, lastImport, busy, localMode, onCsv, onFilename, onFile, onSubmit }) {
   return (
     <>
       <PageHeading
         eyebrow="INGESTIONE DATI"
         title="Importa solo ciò che puoi documentare."
-        description="CSV e inserimento manuale sono disponibili. Non sono configurate API sportive senza permessi verificati."
+        description={localMode
+          ? 'Importa un CSV reale: verrà salvato solo nel browser e usato per le analisi locali.'
+          : 'CSV e inserimento manuale sono disponibili. Non sono configurate API sportive senza permessi verificati.'}
       />
       <section className="two-column import-layout">
         <form className="panel import-form" onSubmit={onSubmit}>
-          <div className="panel-heading"><div><p className="eyebrow">CSV MANUALE</p><h2>Carica statistiche e dati</h2></div><span className="pill pill-neutral">Fonte: manuale</span></div>
+          <div className="panel-heading"><div><p className="eyebrow">CSV MANUALE</p><h2>Carica statistiche e dati</h2></div><span className="pill pill-neutral">{localMode ? 'Salvataggio locale' : 'Fonte: manuale'}</span></div>
           <label className="field"><span>Seleziona file CSV</span><input type="file" accept=".csv,text/csv" onChange={onFile} /></label>
           <label className="field"><span>Nome file</span><input value={filename} onChange={(event) => onFilename(event.target.value)} maxLength="255" /></label>
           <label className="field"><span>Contenuto CSV</span><textarea value={csvText} onChange={(event) => onCsv(event.target.value)} rows="13" placeholder="season,full_name,role,club_name,fact_type,fact_value,observed_at,confidence,source_reference&#10;2026/27,Nome Giocatore,A,Club,fantasy_vote,6.5,2026-10-01,0.8,fonte:ref" /></label>
           <button className="button button-primary" disabled={busy || !csvText.trim()}>Importa e registra provenienza</button>
-          <p className="muted">L’import è atomico e idempotente. Correzioni e timestamp sono conservati nella cronologia.</p>
+          <p className="muted">{localMode
+            ? 'Osservazioni duplicate non vengono ricreate. I dati restano nel browser corrente: esporta e conserva il CSV originale.'
+            : 'L’import è atomico e idempotente. Correzioni e timestamp sono conservati nella cronologia.'}</p>
         </form>
         <div className="stacked-panels">
           <section className="panel">
@@ -834,7 +955,7 @@ function ImportsPage({ csvText, filename, lastImport, busy, onCsv, onFilename, o
             <div className="field-chips">{['season', 'full_name', 'role', 'club_name', 'fact_type', 'fact_value', 'observed_at'].map((field) => <code key={field}>{field}</code>)}</div>
             <p>Ruoli ammessi: P, D, C, A. La data deve essere ISO 8601. `confidence` (0–1) e `source_reference` sono facoltativi.</p>
             <p className="muted">Esempi di tipi supportati: fantasy_vote, goals, assists, minutes, availability, suspension, ballot, probable_starting, official_starting, lineup_probability, result, market_price.</p>
-            <a className="text-link" href="/api/imports/template.csv" download>Scarica intestazioni CSV</a>
+            <a className="text-link" href={`data:text/csv;charset=utf-8,${encodeURIComponent(CSV_TEMPLATE)}`} download="fantacalcio-import.csv">Scarica intestazioni CSV</a>
           </section>
           <section className="panel">
             <p className="eyebrow">ULTIMO IMPORT</p><h2>{lastImport?.filename ?? 'Nessun import eseguito'}</h2>

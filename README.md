@@ -30,6 +30,8 @@ Per la produzione, compilare la UI con `npm run build` e avviare `npm start`. Il
 
 Il workflow `.github/workflows/deploy-pages.yml` compila e pubblica il solo frontend statico su GitHub Pages. La UI usa il prefisso corretto `/fantacalcio-intelligence/`; senza backend raggiungibile mostra uno stato esplicito, non dati simulati. Per collegare un backend esterno, impostare la variabile Actions `VITE_API_BASE_URL` con il suo URL e `FRONTEND_ORIGIN=https://nexsiteyro.github.io` nell'ambiente del backend. CORS consente solo l'origine configurata. GitHub Pages non esegue Node/Express, SQLite o lo scheduler.
 
+Se il backend non è configurato, la UI offre una modalità manuale locale: importa CSV, confronta giocatori, salva rose Classic ed esegue backtest sui dati importati. Il salvataggio usa lo storage del browser corrente; non è condiviso, non è un backup e non aggiorna fonti in automatico. Per sincronizzazione e scheduler persistente serve comunque distribuire il backend su un host Node.js con volume/database persistente.
+
 Il backend avvia lo scheduler insieme al server, esegue un controllo iniziale e poi controlla i feed ogni 30 secondi. Solo feed abilitati collegati a provider esplicitamente autorizzati possono essere interrogati; in questo repository non è configurato alcun feed o connettore remoto. Un feed senza connettore non viene presentato come controllato. Gli errori sono registrati, l'ultimo dato valido resta invariato e i tentativi falliti usano backoff. La pianificazione in-process richiede che `npm start` rimanga attivo sotto un process manager; non dipende dal browser.
 
 ## Importazione manuale
